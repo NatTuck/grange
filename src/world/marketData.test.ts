@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { CROPS } from "../../shared/crops";
+import { FISH, FISH_ORDER, RODS, ROD_ORDER } from "./fishingData";
 import {
 	clampQuantity,
 	MARKET_CATEGORIES,
 	MARKET_ITEMS,
 	MARKETS,
+	maxSeedPurchase,
 } from "./marketData";
 
 describe("market definitions", () => {
@@ -12,8 +15,14 @@ describe("market definitions", () => {
 		expect(MARKETS.seed.defaultCategory).toBe("seeds");
 	});
 
-	it("gives the produce market sell, tools, and train tabs", () => {
-		expect(MARKETS.produce.categories).toEqual(["sell", "tools", "train"]);
+	it("gives the produce market sell, fish, rods, tools, and train tabs", () => {
+		expect(MARKETS.produce.categories).toEqual([
+			"sell",
+			"fish",
+			"rods",
+			"tools",
+			"train",
+		]);
 		expect(MARKETS.produce.defaultCategory).toBe("sell");
 	});
 
@@ -29,24 +38,80 @@ describe("market definitions", () => {
 		}
 	});
 
-	it("sells tomato seeds in bunches of ten for one coin", () => {
-		const seeds = MARKET_CATEGORIES.seeds;
-		expect(seeds.items).toEqual(["tomato-seed"]);
+	it("sells one seed per standard crop, priced from the crop registry", () => {
+		expect(MARKET_CATEGORIES.seeds.items).toEqual([
+			"wheat-seed",
+			"lettuce-seed",
+			"tomato-seed",
+		]);
 
-		const item = MARKET_ITEMS["tomato-seed"];
-		expect(item.kind).toBe("buy");
-		expect(item.price).toBe(1);
-		expect(item.quantity).toBe(10);
+		const wheat = MARKET_ITEMS["wheat-seed"];
+		expect(wheat.kind).toBe("buy");
+		expect(wheat.price).toBe(CROPS.wheat.seedCost);
+		expect(wheat.quantity).toBe(1);
+
+		const tomato = MARKET_ITEMS["tomato-seed"];
+		expect(tomato.price).toBe(CROPS.tomato.seedCost);
 	});
 
-	it("buys tomatoes individually for one coin", () => {
-		const sell = MARKET_CATEGORIES.sell;
-		expect(sell.items).toEqual(["tomato"]);
+	it("sells each produce item at its crop's value", () => {
+		expect(MARKET_CATEGORIES.sell.items).toEqual([
+			"wheat",
+			"lettuce",
+			"tomato",
+			"midas_wheat",
+			"frost_lettuce",
+			"sunburst_tomato",
+		]);
 
-		const item = MARKET_ITEMS.tomato;
-		expect(item.kind).toBe("sell");
-		expect(item.price).toBe(1);
-		expect(item.quantity).toBe(1);
+		const tomato = MARKET_ITEMS.tomato;
+		expect(tomato.kind).toBe("sell");
+		expect(tomato.price).toBe(CROPS.tomato.sellValue);
+		expect(tomato.quantity).toBe(1);
+
+		expect(MARKET_ITEMS.midas_wheat.price).toBe(CROPS.midas_wheat.sellValue);
+	});
+
+	it("sells every fish at its catch value", () => {
+		expect(MARKET_CATEGORIES.fish.items).toEqual([...FISH_ORDER]);
+		for (const id of FISH_ORDER) {
+			const item = MARKET_ITEMS[id];
+			expect(item.kind).toBe("sell");
+			expect(item.price).toBe(FISH[id].value);
+			expect(item.quantity).toBe(1);
+		}
+	});
+
+	it("offers every rod as a one-off purchase, capped at 10,000", () => {
+		expect(MARKET_CATEGORIES.rods.items).toEqual([...ROD_ORDER]);
+		for (const id of ROD_ORDER) {
+			const item = MARKET_ITEMS[id];
+			expect(item.kind).toBe("buy");
+			expect(item.price).toBe(RODS[id].cost);
+			expect(item.quantity).toBe(1);
+		}
+		expect(MARKET_ITEMS.master.price).toBe(10_000);
+	});
+
+	it("offers the sprinkler at the hardware store", () => {
+		expect(MARKETS.hardware.categories).toEqual([
+			"equipment",
+			"build",
+			"supplies",
+		]);
+		expect(MARKETS.hardware.defaultCategory).toBe("equipment");
+		expect(MARKET_CATEGORIES.supplies.items).toEqual(["sprinkler"]);
+		expect(MARKET_CATEGORIES.equipment.items).toEqual([
+			"hoe",
+			"watering-can",
+			"scythe",
+			"shovel",
+		]);
+		expect(MARKET_CATEGORIES.build.items).toEqual(["fence", "gate"]);
+		expect(MARKET_ITEMS.sprinkler.kind).toBe("buy");
+		expect(MARKET_ITEMS.sprinkler.price).toBe(75);
+		expect(MARKET_ITEMS.fence.price).toBe(5);
+		expect(MARKET_ITEMS.gate.price).toBe(25);
 	});
 
 	it("clamps sell quantities into the 1..max range", () => {
@@ -56,5 +121,27 @@ describe("market definitions", () => {
 		expect(clampQuantity(99, 10)).toBe(10);
 		expect(clampQuantity(3, 0)).toBe(1);
 		expect(clampQuantity(Number.NaN, 10)).toBe(1);
+	});
+});
+
+describe("maxSeedPurchase", () => {
+	it("caps a bulk buy by what the balance affords", () => {
+		// 100 grangecoin at $8 a seed buys 12, not 13.
+		expect(maxSeedPurchase(8, 100, 10)).toBe(12);
+	});
+
+	it("caps a bulk buy by the remaining room in the stack", () => {
+		// Room for 4 more seeds even though the balance could afford more.
+		expect(maxSeedPurchase(1, 100, 95)).toBe(4);
+	});
+
+	it("returns 0 when a single seed is out of reach", () => {
+		expect(maxSeedPurchase(8, 7, 0)).toBe(0);
+		expect(maxSeedPurchase(8, 0, 0)).toBe(0);
+	});
+
+	it("ignores a non-positive price", () => {
+		expect(maxSeedPurchase(0, 100, 0)).toBe(0);
+		expect(maxSeedPurchase(-2, 100, 0)).toBe(0);
 	});
 });

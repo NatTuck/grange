@@ -4,6 +4,23 @@ export const MAP_ROWS = 12;
 export const MAP_WIDTH = MAP_COLUMNS * TILE_SIZE;
 export const MAP_HEIGHT = MAP_ROWS * TILE_SIZE;
 
+/** Each purchase adds a two-tile band outside the original farm. */
+export const LAND_PRICES = [250, 500, 1000, 2000] as const;
+export function farmBounds(level: number) {
+	return {
+		minColumn: level >= 2 ? -2 : 0,
+		maxColumn: level >= 3 ? 19 : 17,
+		minRow: level >= 4 ? -4 : level >= 1 ? -2 : 0,
+		maxRow: 11,
+	};
+}
+export function ownsFarmTile(column: number, row: number, level: number): boolean {
+	const bounds = farmBounds(level);
+	return Number.isInteger(column) && Number.isInteger(row) &&
+		column >= bounds.minColumn && column <= bounds.maxColumn &&
+		row >= bounds.minRow && row <= 9;
+}
+
 export type TerrainKey =
 	| "grass"
 	| "grass-tufts"
@@ -106,6 +123,8 @@ export function worldToFieldTile(
 }
 
 export const FARM_PLAYER_SPAWN = { x: 576, y: 620 } as const;
+/** How close the owner must stand to the farmhouse to open its settings. */
+export const FARM_HOUSE_REACH = 120;
 export const FARM_TRAIN_STOP = { x: 810, y: 600 } as const;
 export const FARM_TRAIN_ENGINE_STOP = { x: 1070, y: 600 } as const;
 /** Where the player steps off when arriving at the farm by train: just above
@@ -125,12 +144,20 @@ export function isNearFarmTrain(x: number, y: number): boolean {
 export function terrainAt(column: number, row: number): TerrainKey {
 	if (row === 11) return "water";
 	if (row === 10) return "shore-north";
-	if (column === 4 && row === 4) return "path-cross";
-	if (row === 4) return "path-horizontal";
-	if (column === 4 && row < 10) return "path-vertical";
 	if ((column * 7 + row * 5) % 19 === 0) return "grass-flowers";
 	if ((column * 3 + row * 11) % 8 === 0) return "grass-tufts";
 	return "grass";
+}
+
+/** The water occupies the bottom row; players fish from the shore above it. */
+export const WATER_TOP = 11 * TILE_SIZE;
+
+/** How close (world pixels) a player's feet must be to the water to fish. */
+export const FISHING_REACH = 56;
+
+/** True when the player is standing close enough to the water to cast a line. */
+export function isNearWater(y: number): boolean {
+	return y >= WATER_TOP - FISHING_REACH;
 }
 
 /** Only grass-family tiles can be hoed. Paths, water, and shore are ignored. */

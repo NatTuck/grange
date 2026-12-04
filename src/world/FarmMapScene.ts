@@ -1,35 +1,46 @@
 import * as ex from "excalibur";
-import type { FarmTileState, FarmToolId } from "../../shared/farm";
-import { isFarmInBounds } from "../../shared/farm";
-import { emitFarmAction } from "../socket";
+import type { FarmToolId } from "../../shared/farm";
 import { useGameStore } from "../store";
 import { isInventoryBlockingInput } from "../inventory/inventoryStore";
+import { farmToolForItem } from "../inventory/items";
 import { BlockRegistry } from "./blocking";
+import { ComboController } from "./farmCombo";
+import { useComboStore } from "./comboStore";
 import { CropLayer } from "./cropLayer";
 import { FenceLayer } from "./fenceRendering";
-import { actOnFence, selectedFarmItem } from "./fenceActions";
-import { handleFarmPropClick } from "./farmPropActions";
+import { FencePlacementPreview } from "./FencePlacementPreview";
+import { FrameClock } from "./frameClock";
+import { SprinklerPlacementPreview } from "./SprinklerPlacementPreview";
+import { SprinklerLayer } from "./sprinklerRendering";
+import { selectedFarmItem } from "./fenceActions";
+import { performFarmAction } from "./farmActionRunner";
+import { canRearrangeProps } from "./farmPropActions";
+import { FarmBarn } from "./FarmBarn";
 import { FarmPropLayer } from "./farmPropLayer";
+import { FarmPlacementPreview } from "./FarmPlacementPreview";
 import { FarmTravel } from "./FarmTravel";
-import { addFarmerGraphics, updateFarmerGraphics } from "./farmerSprite";
-import type { FarmHoveredTile, FarmHudSnapshot } from "./farmHud";
-import { TOOL_HINTS, TOOL_KIND } from "./farmTools";
+import { FarmFishing } from "./farmFishing";
+import { canEditFarm } from "./farmPermissions";
+import { FarmScenePresence } from "./farmScenePresence";
+import { FarmToolInput } from "./farmToolInput";
+import { updateFarmerGraphics } from "./farmerSprite";
+import { createFarmPlayer, followFarmPlayer } from "./farmSceneSetup";
+import { hoveredFarmTile, type FarmHoveredTile, type FarmHudSnapshot } from "./farmHud";
+import { TOOL_HINTS } from "./farmTools";
+import { FarmTileSync } from "./farmSceneTiles";
+import { nearbyGate, toggleGate } from "./gateInteraction";
+import { farmActionOnSpace } from "./farmSceneInput";
 import { InputManager } from "./InputManager";
+import { buildTerrain, paintFarmTerrain } from "./farmTerrain";
 import {
-	FARM_PLAYER_SPAWN,
-	isTillableTile,
-	MAP_COLUMNS,
+	FARM_HOUSE_REACH,
 	MAP_HEIGHT,
-	MAP_ROWS,
 	MAP_WIDTH,
 	props,
-	TILE_SIZE,
-	terrainAt,
 } from "./mapData";
 import { updateFarmPlayer } from "./playerMovement";
-import { actOnPlayerFarmTile, consumeSeedAt } from "./playerFarmAction";
-import { terrainFrames, terrainImage } from "./resources";
-import { refreshTile } from "./tileSync";
+import { setFarmLandLevel } from "./sceneObstacles";
+import { SweepFx } from "./sweepFx";
 import { findTrainRest, TrainController } from "./train";
 import type { SceneActivationData, WorldArea } from "./WalkingScene";
 
@@ -38,121 +49,118 @@ export class FarmMapScene extends ex.Scene<SceneActivationData> {
 
 	private inputManager!: InputManager;
 	private player!: ex.Actor;
-
 	private sheet!: ex.SpriteSheet;
 	private terrain!: ex.TileMap;
+	private tileSync!: FarmTileSync;
 	private readonly crops = new CropLayer(this);
-	// Growable tool-blocked tiles, including the live placed-fence layer.
+	private readonly sweepFx = new SweepFx(this);
+	private readonly combo = new ComboController();
 	private readonly blocks = new BlockRegistry();
 	private readonly fences = new FenceLayer(this, this.blocks);
 	private readonly farmProps = new FarmPropLayer(this, this.blocks);
-
-	// Last server tile states by field key, so only changed map tiles refresh.
-	private readonly synced = new Map<string, FarmTileState>();
-	private painting = false;
-	private readonly strokeTiles = new Set<string>();
+	private readonly placement = new FarmPlacementPreview(this, this.farmProps);
+	private readonly fencePlacement = new FencePlacementPreview(this);
+	private readonly sprinklers = new SprinklerLayer(this);
+	private readonly sprinklerPlacement = new SprinklerPlacementPreview(this);
+	private paintedLandLevel = -1;
+	private toolInput!: FarmToolInput;
 	private message = TOOL_HINTS.hoe;
 	private hovered: FarmHoveredTile | null = null;
 	private lastWorldPos: ex.Vector | null = null;
 	private deactivated = false;
-	private lastTomatoes = -1;
 	private readonly travel: FarmTravel;
+	private readonly barn: FarmBarn;
+	private readonly fishing: FarmFishing;
+	private readonly onOpenHouse: () => void;
 	private train!: TrainController;
+	private presence?: FarmScenePresence;
+	private paused = false;
+	/** Wall-clock gameplay step; see `frameClock.ts`. */
+	private readonly frameClock = new FrameClock();
 
 	constructor(
 		private readonly owner: string,
 		private readonly isOwner: boolean,
 		onPromptChange: (prompt: string | null) => void,
 		onAreaChange: (area: WorldArea) => void,
+		onFish: () => void,
+		onOpenHouse: () => void,
+		onOpenTravel: () => void,
 	) {
 		super();
-		this.travel = new FarmTravel(onPromptChange, onAreaChange);
+		this.onOpenHouse = onOpenHouse;
+		this.fishing = new FarmFishing(
+			isOwner,
+			onFish,
+			(prompt) => onPromptChange(prompt),
+		);
+		this.travel = new FarmTravel(
+			(prompt) => this.fishing.setTravelPrompt(prompt),
+			onAreaChange,
+			onOpenTravel,
+		);
+		this.barn = new FarmBarn(isOwner);
 	}
 
 	override onInitialize(engine: ex.Engine): void {
 		this.backgroundColor = ex.Color.fromHex("#79a44d");
-
-		// 1. Initialize standalone input listener
 		this.inputManager = new InputManager();
 
-		// 2. Build Terrain TileMap
-		this.sheet = ex.SpriteSheet.fromImageSource({
-			image: terrainImage,
-			grid: {
-				rows: 4,
-				columns: 4,
-				spriteWidth: TILE_SIZE,
-				spriteHeight: TILE_SIZE,
-			},
-		});
-
-		this.terrain = new ex.TileMap({
-			pos: ex.vec(0, 0),
-			tileWidth: TILE_SIZE,
-			tileHeight: TILE_SIZE,
-			columns: MAP_COLUMNS,
-			rows: MAP_ROWS,
-			renderFromTopOfGraphic: true,
-		});
-
-		for (let row = 0; row < MAP_ROWS; row += 1) {
-			for (let column = 0; column < MAP_COLUMNS; column += 1) {
-				const frame = terrainFrames[terrainAt(column, row)];
-				this.terrain
-					.getTile(column, row)
-					?.addGraphic(this.sheet.getSprite(frame.column, frame.row));
-			}
-		}
+		this.paintedLandLevel = useGameStore.getState().activeFarm?.land_level ?? 0;
+		const { sheet, tileMap } = buildTerrain(this.paintedLandLevel);
+		this.sheet = sheet;
+		this.terrain = tileMap;
 		this.add(this.terrain);
 
-		// 3. Populate saved farm props and their collision/tool footprints.
+		this.tileSync = new FarmTileSync({
+			terrain: this.terrain,
+			sheet: this.sheet,
+			crops: this.crops,
+		});
+
+		// Populate saved farm props and their collision/tool footprints.
 		this.farmProps.set(useGameStore.getState().activeFarm?.prop_overrides ?? []);
-		this.fences.set(useGameStore.getState().activeFarm?.fences ?? []);
+		const farm = useGameStore.getState().activeFarm;
+		setFarmLandLevel(farm?.land_level ?? 0);
+		this.fences.set(farm?.fences ?? [], farm?.gates ?? []);
+		this.sprinklers.set(farm?.sprinklers ?? []);
 
 		// The train is animated separately from the static prop layer.
 		this.train = new TrainController(findTrainRest(props), this);
 
-		// 4. Create Player Actor
-		this.player = new ex.Actor({
-			pos: ex.vec(FARM_PLAYER_SPAWN.x, FARM_PLAYER_SPAWN.y),
-			width: 32,
-			height: 32,
-			anchor: ex.vec(0.5, 1),
-			z: 200,
-		});
-		addFarmerGraphics(this.player);
-		this.add(this.player);
+		this.player = createFarmPlayer(this);
+		this.presence = new FarmScenePresence(this, this.player);
 
-		// 5. Tool input: click or drag to act on field tiles via the server
-		const pointers = engine.input.pointers;
-		pointers.primary.on("down", (evt) => {
-			if (this.deactivated || isInventoryBlockingInput()) return;
-			const item = selectedFarmItem();
-			this.painting = item === "hoe" || item === "seed-bag" ||
-				item === "watering-can" || item === "scythe";
-			this.strokeTiles.clear();
-			this.applyToolAt(evt.worldPos);
+		this.toolInput = new FarmToolInput({
+			owner: this.owner,
+			player: this.player,
+			blocks: this.blocks,
+			farmProps: this.farmProps,
+			barn: this.barn,
+			placement: this.placement,
+			fencePlacement: this.fencePlacement,
+			sprinklerPlacement: this.sprinklerPlacement,
+			canEdit: () => canEditFarm(useGameStore.getState().activeFarm, this.isOwner),
+			canRearrangeProps: () => canRearrangeProps(this.isOwner),
+			isDeactivated: () => this.deactivated,
+			report: (message) => this.report(message),
+			reportReadOnly: () => this.report("The owner has visitor editing off."),
+			updateHover: (pos) => this.updateHover(pos),
+			performAction: (column, row) => this.performAction(column, row),
 		});
-		pointers.primary.on("move", (evt) => {
-			if (this.deactivated) return;
-			this.updateHover(evt.worldPos);
-			if (this.painting) this.applyToolAt(evt.worldPos);
-		});
-		pointers.primary.on("up", () => {
-			this.painting = false;
-			this.strokeTiles.clear();
-		});
+		this.toolInput.attach(engine);
 
-		// Center camera initially
 		this.camera.pos = ex.vec(MAP_WIDTH / 2, MAP_HEIGHT / 2);
-		this.message = TOOL_HINTS[useGameStore.getState().tool] ?? this.message;
-		this.emitHud();
+		this.setHeldTool(farmToolForItem(selectedFarmItem()));
 	}
 
-	setTool(tool: FarmToolId): void {
-		useGameStore.getState().setTool(tool);
-		this.message = TOOL_HINTS[tool];
-		this.emitHud();
+	setHeldTool(tool: FarmToolId | null): void {
+		this.report(tool ? TOOL_HINTS[tool] : "Select a tool or item first.");
+	}
+
+	/** The hotbar reports a slot change so the combo tracker grants its grace. */
+	noteHotbarSwap(): void {
+		this.combo.noteHotbarSwap();
 	}
 
 	override onActivate(
@@ -160,178 +168,163 @@ export class FarmMapScene extends ex.Scene<SceneActivationData> {
 	): void {
 		if (this.deactivated) this.inputManager = new InputManager();
 		this.deactivated = false;
+		this.paused = false;
+		this.frameClock.reset();
 		this.travel.activate();
 		this.train.reset(context.data?.trainArriving ?? false);
+		this.presence?.update(0);
 	}
 
-	override onPreUpdate(engine: ex.Engine, delta: number): void {
-		this.train.update(delta);
+	override onPreUpdate(_engine: ex.Engine, _delta: number): void {
+		const step = this.frameClock.step();
+		if (
+			this.placement.active &&
+			(isInventoryBlockingInput() ||
+				selectedFarmItem() !== this.placement.selectedAsset)
+		) {
+			this.placement.clear();
+		}
+		if (
+			this.fencePlacement.active &&
+			(isInventoryBlockingInput() || selectedFarmItem() !== "fence")
+		) {
+			this.fencePlacement.clear();
+		}
+		if (
+			this.sprinklerPlacement.active &&
+			(isInventoryBlockingInput() || selectedFarmItem() !== "sprinkler")
+		) {
+			this.sprinklerPlacement.clear();
+		}
+		this.train.update(step);
 		this.player.graphics.visible = this.train.isParked();
+		const farm = useGameStore.getState().activeFarm;
+		setFarmLandLevel(farm?.land_level ?? 0);
+		if ((farm?.land_level ?? 0) !== this.paintedLandLevel) {
+			this.paintedLandLevel = farm?.land_level ?? 0;
+			paintFarmTerrain(this.terrain, this.sheet, this.paintedLandLevel);
+			this.tileSync.repaint(farm);
+		}
+		this.farmProps.set(farm?.prop_overrides ?? []);
+		this.fences.set(farm?.fences ?? [], farm?.gates ?? []);
+		this.sprinklers.set(farm?.sprinklers ?? []);
+		this.sprinklers.update(step);
+		this.presence?.update(step);
 
 		// Freeze and hide the player while the inventory modal captures input,
-		// or while the train carries them in or out.
-		if (isInventoryBlockingInput() || !this.train.isParked()) {
+		// while a farmhouse/train/barn menu is open, while the fishing overlay
+		// is open, or while the train carries them. Swallow interact presses so
+		// closing an overlay doesn't immediately reopen the barn.
+		if (
+			this.paused ||
+			isInventoryBlockingInput() ||
+			this.fishing.isPaused ||
+			!this.train.isParked()
+		) {
 			this.player.vel = ex.vec(0, 0);
 			updateFarmerGraphics(this.player, { x: 0, y: 0 });
+			this.inputManager.consumePress("KeyE", "Enter");
 			return;
 		}
 
-		// Poll input vector (normalized -1 to 1)
 		const dir = this.inputManager.getMovementVector();
-
-		updateFarmPlayer(this.player, dir, delta);
+		updateFarmPlayer(this.player, dir, step, this.combo.moveSpeed, farm?.land_level ?? 0);
+		followFarmPlayer(this.camera, this.player.pos, farm?.land_level ?? 0);
 		updateFarmerGraphics(this.player, dir);
 
-		this.travel.update(this.player, this.inputManager, engine, this.train);
-
-		if (this.isOwner && this.inputManager.consumePressed("Space")) {
-			actOnPlayerFarmTile(this.owner, this.player.pos.x, this.player.pos.y,
-				(message) => { this.message = message; this.emitHud(); });
+		const gate = nearbyGate(farm?.gates ?? [], this.player.pos);
+		const housePrompt = this.housePrompt();
+		this.travel.update(
+			this.player,
+			this.inputManager,
+			this.train,
+			gate?.prompt ?? this.barn.prompt(this.player, this.farmProps),
+			housePrompt,
+			this.onOpenHouse,
+		);
+		if (gate && this.inputManager.consumePress("KeyE", "Enter")) {
+			toggleGate(this.owner, gate.gate, (message) => this.report(message));
 		}
-		this.syncTilesFromServer();
-		this.farmProps.set(useGameStore.getState().activeFarm?.prop_overrides ?? []);
-		this.fences.set(useGameStore.getState().activeFarm?.fences ?? []);
-	}
+		// The barn claims E before fishing drains it, but only while in reach.
+		this.barn.update(this.player, this.inputManager, this.farmProps);
+		this.fishing.update(this.player.pos.y, this.inputManager);
 
-	override onDeactivate(): void {
-		// Clean up DOM listeners when scene changes or unmounts
-		this.deactivated = true;
-		this.painting = false;
-		this.inputManager?.destroy();
-		this.travel.deactivate();
-	}
-
-	private applyToolAt(worldPos: ex.Vector): void {
-		const column = Math.floor(worldPos.x / TILE_SIZE);
-		const row = Math.floor(worldPos.y / TILE_SIZE);
-		if (column < 0 || row < 0 || column >= MAP_COLUMNS || row >= MAP_ROWS)
-			return;
-
-		const strokeKey = `${column},${row}`;
-		this.updateHover(worldPos);
-		if (this.strokeTiles.has(strokeKey)) return;
-		this.strokeTiles.add(strokeKey);
-
-		if (!this.isOwner) {
-			this.message = "Visitors can't farm here.";
-			this.emitHud();
-			return;
-		}
-
-		const item = selectedFarmItem();
-		if (handleFarmPropClick(item, worldPos, this.farmProps,
-			useGameStore.getState().activeFarm, this.owner, this.player.pos,
-			(message) => { this.message = message; this.emitHud(); })) return;
-		if (item === "fence" || item === "shovel") {
-			actOnFence(this.owner, column, row, item, this.blocks, this.player.pos, (message) => {
-				this.message = message;
-				this.emitHud();
-			});
-			return;
-		}
-		if (!item) {
-			this.message = "Select a tool or item first.";
-			this.emitHud();
-			return;
-		}
-
-		if (this.blocks.isBlocked(column, row)) {
-			this.message = "Something is in the way.";
-			this.emitHud();
-			return;
-		}
-
-		const tool = useGameStore.getState().tool;
-		if (tool === "hoe") {
-			if (!isTillableTile(column, row)) {
-				this.message = "Hoe only works on grass.";
-				this.emitHud();
-				return;
-			}
-			if (!isFarmInBounds(column, row)) {
-				this.message = "Too far out to farm.";
-				this.emitHud();
-				return;
-			}
-		} else if (!isFarmInBounds(column, row)) {
-			this.message = "Too far out to farm.";
-			this.emitHud();
-			return;
-		}
-
-		if (tool === "seed" && !consumeSeedAt(column, row,
-			(message) => { this.message = message; this.emitHud(); })) return;
-
-		emitFarmAction(this.owner, {
-			kind: TOOL_KIND[tool],
-			x: column,
-			y: row,
-		});
-	}
-
-	/** Reconciles server tiles into terrain + crop visuals. Server tiles use
-	 * map coordinates directly so open-map hoeing (blocking, decor, hover)
-	 * keeps working against the Phoenix backend. */
-	private syncTilesFromServer(): void {
-		const farm = useGameStore.getState().activeFarm;
-		const live = new Set<string>();
-		let changed = false;
-
-		if (farm) {
-			for (const tile of farm.tiles) {
-				const key = `${tile.x},${tile.y}`;
-				live.add(key);
-				if (this.synced.get(key) === tile.state) continue;
-				this.synced.set(key, tile.state);
-				refreshTile(
-					this.terrain,
-					this.sheet,
-					this.crops,
-					tile.x,
-					tile.y,
-					tile.state,
-				);
-				changed = true;
-			}
-			if (farm.tomatoes !== this.lastTomatoes) {
-				this.lastTomatoes = farm.tomatoes;
-				changed = true;
-			}
-		}
-
-		for (const key of [...this.synced.keys()]) {
-			if (!live.has(key)) {
-				const [fx, fy] = key.split(",").map(Number);
-				refreshTile(this.terrain, this.sheet, this.crops, fx, fy, undefined);
-				this.synced.delete(key);
-				changed = true;
-			}
-		}
-
+		if (canEditFarm(farm, this.isOwner)) farmActionOnSpace(this.inputManager, this.player.pos,
+			(column, row) => this.performAction(column, row));
+		const changed = this.tileSync.sync(useGameStore.getState().activeFarm);
 		if (changed) {
-			// The hover readout snapshots tile state, so recompute it after
-			// server flips or it would keep showing a stale state until the
-			// next pointer move.
 			if (this.lastWorldPos) this.updateHover(this.lastWorldPos);
 			else this.emitHud();
 		}
+		this.tileSync.syncGrowing(useGameStore.getState().activeFarm, Date.now());
+		this.sweepFx.update(step);
+		this.combo.update();
+	}
+
+	/** Freezes the scene while the fishing overlay is open. */
+	setOverlayPaused(paused: boolean): void {
+		this.fishing.setPaused(paused);
+		// Drop keys pressed while the overlay had the keyboard so a held F
+		// cannot reopen the overlay the moment control returns.
+		this.inputManager?.clearPressed();
+		if (paused) {
+			this.player.vel = ex.vec(0, 0);
+			updateFarmerGraphics(this.player, { x: 0, y: 0 });
+		}
+	}
+
+	/** Freezes movement while a farmhouse or train-menu overlay is open. */
+	setMenuPaused(paused: boolean): void {
+		this.paused = paused;
+		this.inputManager?.clearPressed();
+		if (paused) {
+			this.player.vel = ex.vec(0, 0);
+			updateFarmerGraphics(this.player, { x: 0, y: 0 });
+		}
+	}
+
+	/** Plays the train's departure, resolving once it has left the screen. */
+	async departTrain(): Promise<void> {
+		if (!this.train.canBoard()) return;
+		await new Promise<void>((resolve) => this.train.depart(resolve));
+	}
+
+	override onDeactivate(): void {
+		this.deactivated = true;
+		this.placement.clear();
+		this.fencePlacement.clear();
+		this.sprinklerPlacement.clear();
+		this.toolInput?.clear();
+		this.inputManager?.destroy();
+		this.travel.deactivate();
+		this.presence?.clear();
+		useComboStore.getState().clearCombo();
+	}
+
+	private housePrompt(): string | null {
+		if (!this.isOwner) return null;
+		const house = this.farmProps.position("farmhouse");
+		if (!house) return null;
+		const distance = Math.hypot(this.player.pos.x - house.x, this.player.pos.y - house.y);
+		return distance <= FARM_HOUSE_REACH ? "Press E or Enter to enter the farmhouse" : null;
+	}
+
+	private performAction(column: number, row: number): void {
+		performFarmAction(this.owner, this.combo, this.sweepFx, column, row, {
+			message: (text) => this.report(text),
+			shake: () => this.camera.shake(2, 2, 180),
+		});
+	}
+
+	private report(text: string): void {
+		this.message = text;
+		this.emitHud();
 	}
 
 	private updateHover(worldPos: ex.Vector): void {
 		this.lastWorldPos = worldPos.clone();
-		const column = Math.floor(worldPos.x / TILE_SIZE);
-		const row = Math.floor(worldPos.y / TILE_SIZE);
-		if (column < 0 || row < 0 || column >= MAP_COLUMNS || row >= MAP_ROWS) {
-			this.hovered = null;
-		} else {
-			const farm = useGameStore.getState().activeFarm;
-			const stored = farm?.tiles.find((t) => t.x === column && t.y === row);
-			this.hovered = {
-				column,
-				row,
-				state: stored?.state ?? terrainAt(column, row),
-			};
-		}
+		this.hovered = hoveredFarmTile(worldPos.x, worldPos.y,
+			useGameStore.getState().activeFarm);
 		this.emitHud();
 	}
 

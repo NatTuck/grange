@@ -141,6 +141,36 @@ describe("EconomyManager", () => {
     });
   });
 
+  describe("clearDebt", () => {
+    it("returns zero when the balance is not negative", () => {
+      const manager = new EconomyManager(100);
+      const onChange = vi.fn();
+      manager.setOnChange(onChange);
+      expect(manager.clearDebt()).toBe(0);
+      expect(manager.getBalance()).toBe(100);
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it("wipes a negative balance and reports the windfall", () => {
+      const manager = new EconomyManager(100);
+      const deltas: number[] = [];
+      manager.setOnChange((delta) => deltas.push(delta));
+      manager.setBalance(-40);
+      expect(manager.clearDebt()).toBe(40);
+      expect(manager.getBalance()).toBe(0);
+      expect(deltas).toEqual([40]);
+    });
+
+    it("notifies subscribers once the debt clears", () => {
+      const manager = new EconomyManager(100);
+      const seen: number[] = [];
+      manager.subscribe((balance) => seen.push(balance));
+      manager.setBalance(-5);
+      manager.clearDebt();
+      expect(seen).toEqual([100, -5, 0]);
+    });
+  });
+
   describe("canAfford", () => {
     it("is true for amounts up to the balance and false beyond it", () => {
       const manager = new EconomyManager(100);
@@ -153,6 +183,32 @@ describe("EconomyManager", () => {
       const manager = new EconomyManager(100);
       expect(manager.canAfford(Number.NaN)).toBe(false);
       expect(manager.canAfford(Number.POSITIVE_INFINITY)).toBe(false);
+    });
+  });
+
+  describe("admin", () => {
+    it("can afford anything and buys without spending", () => {
+      const manager = new EconomyManager(100);
+      const onChange = vi.fn();
+      manager.setOnChange(onChange);
+      manager.setAdmin(true);
+
+      expect(manager.isAdmin()).toBe(true);
+      expect(manager.canAfford(1_000_000)).toBe(true);
+      expect(manager.buy(1_000_000)).toEqual({ success: true, balance: 100 });
+      expect(manager.getBalance()).toBe(100);
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it("still rejects non-finite costs and restores normal spending on logout", () => {
+      const manager = new EconomyManager(100);
+      manager.setAdmin(true);
+      expect(manager.buy(Number.POSITIVE_INFINITY).success).toBe(false);
+
+      manager.setAdmin(false);
+      expect(manager.isAdmin()).toBe(false);
+      expect(manager.canAfford(101)).toBe(false);
+      expect(manager.buy(101).error).toBe("Insufficient funds");
     });
   });
 

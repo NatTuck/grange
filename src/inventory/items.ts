@@ -1,5 +1,15 @@
+import type { CropId } from "../../shared/crops";
 import type { FarmToolId } from "../../shared/farm";
+import {
+	FISH,
+	FISH_ORDER,
+	type FishId,
+	RODS,
+	ROD_ORDER,
+	type RodId,
+} from "../world/fishingData";
 import type { MovablePropKey } from "../world/mapData";
+import type { AnimalId } from "../world/livestockData";
 
 export type ItemId =
 	| "hoe"
@@ -7,11 +17,26 @@ export type ItemId =
 	| "scythe"
 	| "seed-bag"
 	| "tomato"
+	| "wheat"
+	| "lettuce"
+	| "midas_wheat"
+	| "frost_lettuce"
+	| "sunburst_tomato"
+	| "wheat-seed"
+	| "lettuce-seed"
+	| "midas-wheat-seed"
+	| "frost-lettuce-seed"
+	| "sunburst-tomato-seed"
 	| "fence"
+	| "gate"
 	| "shovel"
+	| "sprinkler"
+	| AnimalId
+	| RodId
+	| FishId
 	| MovablePropKey;
 
-export type ItemKind = "tool" | "seed" | "crop" | "building";
+export type ItemKind = "tool" | "seed" | "crop" | "fish" | "building" | "animal";
 
 export interface ItemDef {
 	id: ItemId;
@@ -23,7 +48,37 @@ export interface ItemDef {
 	description: string;
 }
 
+/** Fishing rods are single-stack tools; their icon and blurb come from RODS. */
+function rodItem(id: RodId): ItemDef {
+	return {
+		id,
+		name: RODS[id].name,
+		kind: "tool",
+		maxStack: 1,
+		icon: RODS[id].icon,
+		description: RODS[id].blurb,
+	};
+}
+
+/** Caught fish are stackable inventory items; their emoji stands in for art. */
+function fishItem(id: FishId): ItemDef {
+	return {
+		id,
+		name: FISH[id].name,
+		kind: "fish",
+		maxStack: 99,
+		icon: FISH[id].emoji,
+		description: FISH[id].blurb,
+	};
+}
+
 export const ITEMS: Record<ItemId, ItemDef> = {
+	...(Object.fromEntries(
+		ROD_ORDER.map((id) => [id, rodItem(id)]),
+	) as Record<RodId, ItemDef>),
+	...(Object.fromEntries(
+		FISH_ORDER.map((id) => [id, fishItem(id)]),
+	) as Record<FishId, ItemDef>),
 	hoe: {
 		id: "hoe",
 		name: "Hoe",
@@ -45,35 +100,143 @@ export const ITEMS: Record<ItemId, ItemDef> = {
 		name: "Scythe",
 		kind: "tool",
 		maxStack: 1,
-		icon: "/assets/farm/objects/scythe.svg",
-		description: "Harvest ready crops.",
+		icon: "/assets/tools/scythe_basic.webp",
+		description: "Harvest wheat and other sturdy crops.",
 	},
 	"seed-bag": {
 		id: "seed-bag",
 		name: "Tomato Seeds",
 		kind: "seed",
 		maxStack: 99,
-		icon: "/assets/farm/objects/seed-bag.webp",
-		description: "Plant in tilled soil.",
+		icon: "/assets/crops/tomato_0_seed.webp",
+		description: "Plant tomato in tilled soil.",
 	},
 	tomato: {
 		id: "tomato",
 		name: "Tomato",
 		kind: "crop",
 		maxStack: 99,
-		icon: "/assets/farm/plants/tomato-plant.webp",
+		icon: "/assets/crops/tomato_harvested.webp",
 		description: "Harvested crop. Sells for Grangecoin.",
+	},
+	wheat: {
+		id: "wheat",
+		name: "Wheat",
+		kind: "crop",
+		maxStack: 99,
+		icon: "/assets/crops/wheat_harvested.webp",
+		description: "Harvested crop. Sells for Grangecoin.",
+	},
+	lettuce: {
+		id: "lettuce",
+		name: "Lettuce",
+		kind: "crop",
+		maxStack: 99,
+		icon: "/assets/crops/lettuce_harvested.webp",
+		description: "Harvested crop. Sells for Grangecoin.",
+	},
+	midas_wheat: {
+		id: "midas_wheat",
+		name: "Midas Wheat",
+		kind: "crop",
+		maxStack: 99,
+		icon: "/assets/crops/midas_wheat_harvested.webp",
+		description: "A rare golden harvest. Sells for a premium.",
+	},
+	frost_lettuce: {
+		id: "frost_lettuce",
+		name: "Frost-Crisp Lettuce",
+		kind: "crop",
+		maxStack: 99,
+		icon: "/assets/crops/frost_lettuce_harvested.webp",
+		description: "A rare crisp harvest. Sells for a premium.",
+	},
+	sunburst_tomato: {
+		id: "sunburst_tomato",
+		name: "Sun-Burst Tomato",
+		kind: "crop",
+		maxStack: 99,
+		icon: "/assets/crops/sunburst_tomato_harvested.webp",
+		description: "A rare sun-ripened harvest. Sells for a premium.",
+	},
+	"wheat-seed": {
+		id: "wheat-seed",
+		name: "Wheat Seeds",
+		kind: "seed",
+		maxStack: 99,
+		icon: "/assets/crops/wheat_0_seed.webp",
+		description: "Plant wheat in tilled soil. Needs a scythe.",
+	},
+	"lettuce-seed": {
+		id: "lettuce-seed",
+		name: "Lettuce Seeds",
+		kind: "seed",
+		maxStack: 99,
+		icon: "/assets/crops/lettuce_0_seed.webp",
+		description: "Plant lettuce in tilled soil.",
+	},
+	"midas-wheat-seed": {
+		id: "midas-wheat-seed",
+		name: "Midas Wheat Seed",
+		kind: "seed",
+		maxStack: 99,
+		icon: "/assets/crops/midas_wheat_0_seed.webp",
+		description: "A rare golden wheat. Needs a scythe.",
+	},
+	"frost-lettuce-seed": {
+		id: "frost-lettuce-seed",
+		name: "Frost-Crisp Lettuce Seed",
+		kind: "seed",
+		maxStack: 99,
+		icon: "/assets/crops/frost_lettuce_0_seed.webp",
+		description: "A rare lettuce that waters its neighbours.",
+	},
+	"sunburst-tomato-seed": {
+		id: "sunburst-tomato-seed",
+		name: "Sun-Burst Tomato Seed",
+		kind: "seed",
+		maxStack: 99,
+		icon: "/assets/crops/sunburst_tomato_0_sprout.webp",
+		description: "A rare tomato that keeps producing.",
 	},
 	fence: {
 		id: "fence", name: "Fence", kind: "building", maxStack: 99,
 		icon: "/assets/farm/fences/post.webp",
 		description: "Click grass to place a fence post. Adjacent posts connect automatically.",
 	},
+	gate: {
+		id: "gate",
+		name: "Gate",
+		kind: "building",
+		maxStack: 99,
+		icon: "/assets/farm/fences/gate-closed-horizontal.webp",
+		description: "Click grass to place a gate. Walk up and press E to open it.",
+	},
 	shovel: {
 		id: "shovel", name: "Shovel", kind: "tool", maxStack: 1,
 		icon: "/assets/farm/objects/shovel.svg",
 		description: "Click a fence or farm object to dig it up into inventory.",
 	},
+	sprinkler: {
+		id: "sprinkler",
+		name: "Sprinkler",
+		kind: "building",
+		maxStack: 99,
+		icon: "/assets/farm/objects/sprinkler.webp",
+		description: "Place on a tile corner to keep the four surrounding tiles watered.",
+	},
+	cow: { id: "cow", name: "Cow", kind: "animal", maxStack: 99,
+		icon: "/assets/farm/animals/cow/idle-01.webp",
+		description: "A cow bought at the livestock market. Farm placement is coming later." },
+	hen: { id: "hen", name: "Hen", kind: "animal", maxStack: 99,
+		icon: "/assets/farm/animals/hen/idle-01.webp",
+		description: "A hen bought at the livestock market. Farm placement is coming later." },
+	sheep: { id: "sheep", name: "Sheep", kind: "animal", maxStack: 99,
+		icon: "/assets/farm/animals/sheep/idle-01.webp",
+		description: "A sheep bought at the livestock market. Farm placement is coming later." },
+	pig: { id: "pig", name: "Pig", kind: "animal", maxStack: 99,
+		icon: "/assets/farm/animals/pig/idle-01.webp",
+		description: "A pig bought at the livestock market. Farm placement is coming later." },
 	farmhouse: { id: "farmhouse", name: "Farmhouse", kind: "building", maxStack: 99,
 		icon: "/assets/farm/buildings/farmhouse.webp", description: "Place your farmhouse on clear ground." },
 	barn: { id: "barn", name: "Barn", kind: "building", maxStack: 99,
@@ -110,6 +273,30 @@ export function isStackable(id: ItemId): boolean {
 	return ITEMS[id].maxStack > 1;
 }
 
+/** Seed item -> crop it plants. */
+export const SEED_CROPS: Partial<Record<ItemId, CropId>> = {
+	"seed-bag": "tomato",
+	"wheat-seed": "wheat",
+	"lettuce-seed": "lettuce",
+	"midas-wheat-seed": "midas_wheat",
+	"frost-lettuce-seed": "frost_lettuce",
+	"sunburst-tomato-seed": "sunburst_tomato",
+};
+
+/** Harvested produce item id -> crop. Each crop has its own item. */
+export const CROP_ITEMS: Record<CropId, ItemId> = {
+	wheat: "wheat",
+	lettuce: "lettuce",
+	tomato: "tomato",
+	midas_wheat: "midas_wheat",
+	frost_lettuce: "frost_lettuce",
+	sunburst_tomato: "sunburst_tomato",
+};
+
+export function cropForSeedItem(itemId: ItemId | null | undefined): CropId | null {
+	return itemId ? (SEED_CROPS[itemId] ?? null) : null;
+}
+
 /**
  * Maps a held inventory item to the farm action it performs. Selecting the
  * matching hotbar slot makes the hotbar the single tool selector.
@@ -118,13 +305,11 @@ export function farmToolForItem(itemId: ItemId | null): FarmToolId | null {
 	switch (itemId) {
 		case "hoe":
 			return "hoe";
-		case "seed-bag":
-			return "seed";
 		case "watering-can":
 			return "bucket";
 		case "scythe":
 			return "scythe";
 		default:
-			return null;
+			return itemId && cropForSeedItem(itemId) ? "seed" : null;
 	}
 }

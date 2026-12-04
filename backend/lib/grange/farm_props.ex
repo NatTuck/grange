@@ -1,7 +1,7 @@
 defmodule Grange.FarmProps do
   @moduledoc "Persists movable starter props without duplicating their initial rows."
   import Ecto.Query
-  alias Grange.{FarmProp, Repo}
+  alias Grange.{FarmProp, FarmRecord, Land, Repo}
 
   # Stable source indices match the starter prop list in src/world/mapData.ts.
   # The train (12) is intentionally excluded: it anchors market travel.
@@ -49,7 +49,7 @@ defmodule Grange.FarmProps do
 
   def place(owner, asset, x, y) when is_binary(asset) and is_integer(x) and is_integer(y) do
     with {:ok, width} <- place_width(asset),
-         true <- valid_spot?(x, y, width) do
+         true <- valid_spot?(owner, x, y, width) do
       case carried_prop(owner, asset) do
         nil ->
           {:error, "object is not in inventory"}
@@ -107,9 +107,46 @@ defmodule Grange.FarmProps do
     end
   end
 
-  defp valid_spot?(x, y, width) do
+  defp valid_spot?(owner, x, y, width) do
+    %{land_level: level} = Repo.get!(FarmRecord, owner)
+    b = Land.bounds(level)
+
     rem(x, 2) == 0 and rem(y, 2) == 0 and
-      x - div(width, 2) >= 0 and x + div(width, 2) <= 1152 and
-      y >= 96 and y <= 640
+      x - div(width, 2) >= b.min_x * 64 and x + div(width, 2) <= (b.max_x + 1) * 64 and
+      y >= b.min_y * 64 and y <= 704
   end
+
+  @doc "Runs a dig/place prop action inside a transaction."
+  @spec action(String.t(), map()) :: {:ok, :ok} | {:error, String.t()}
+  def action(owner, action) when is_map(action) do
+    case Repo.transaction(fn -> run_action(owner, action) end) do
+      {:ok, :ok} -> {:ok, :ok}
+      {:ok, {:error, reason}} -> {:error, reason}
+      {:error, _reason} -> {:error, "could not update object"}
+    end
+  end
+
+  def action(_owner, _action), do: {:error, "invalid prop action"}
+
+  defp run_action(owner, action) do
+    case fetch(action, "kind") do
+      "dig" ->
+        dig(owner, to_integer(fetch(action, "index")))
+
+      "place" ->
+        place(
+          owner,
+          fetch(action, "asset"),
+          to_integer(fetch(action, "x")),
+          to_integer(fetch(action, "y"))
+        )
+
+      _ ->
+        {:error, "invalid prop action"}
+    end
+  end
+
+  defp fetch(map, key), do: Map.get(map, key) || Map.get(map, String.to_atom(key))
+  defp to_integer(value) when is_integer(value), do: value
+  defp to_integer(_value), do: nil
 end
