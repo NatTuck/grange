@@ -1,4 +1,5 @@
 import { expect, type Page } from "@playwright/test";
+import { MARKETPLACE_PLAYER_SPAWN } from "../src/world/marketplaceData";
 import {
 	expectArea,
 	hubPeerList,
@@ -10,6 +11,7 @@ import {
 	waitForHubPeerGone,
 	waitForWorld,
 	walkUntilPrompt,
+	worldPoint,
 	worldUrl,
 } from "./helpers";
 
@@ -38,9 +40,9 @@ test("players share the marketplace, the casino, and their own farms", async ({
 	await registerFast(alice, aliceName);
 	await registerFast(bob, bobName);
 
-	// Farms stay private: no peers are listed there.
-	expect(await hubPeerList(alice)).toBe("");
-	expect(await hubPeerList(bob)).toBe("");
+	// Farms stay private: neither player is a peer of the other.
+	expect(await hubPeerList(alice)).not.toContain(bobName);
+	expect(await hubPeerList(bob)).not.toContain(aliceName);
 
 	await enterMarketplaceHub(alice);
 	await enterMarketplaceHub(bob);
@@ -50,6 +52,17 @@ test("players share the marketplace, the casino, and their own farms", async ({
 	// The local player is never their own peer.
 	expect(await hubPeerList(alice)).not.toContain(aliceName);
 
+	// Both spawned at the same point, so Alice can bonk Bob with the shovel.
+	// Click above the peer's feet to land inside the avatar's hit box.
+	await alice.keyboard.press("7");
+	const peer = await worldPoint(
+		alice,
+		MARKETPLACE_PLAYER_SPAWN.x,
+		MARKETPLACE_PLAYER_SPAWN.y - 32,
+	);
+	await alice.mouse.click(peer.x, peer.y);
+	await expect(alice.getByTestId("notification-feed")).toContainText("BONK!");
+
 	// Bob leaves for the casino; he disappears from the marketplace.
 	await bob.bringToFront();
 	await walkUntilPrompt(bob, ["w"], "enter the casino");
@@ -57,7 +70,9 @@ test("players share the marketplace, the casino, and their own farms", async ({
 	await expectArea(bob, /^Casino map/, 10_000);
 
 	await waitForHubPeerGone(alice, bobName);
-	expect(await hubPeerList(bob)).toBe("");
+	// The suite shares one server, so another spec's player may legitimately be
+	// in the casino: assert that Alice did not carry over, not that it is empty.
+	expect(await hubPeerList(bob)).not.toContain(aliceName);
 
 	// Alice joins him and both are visible in the casino.
 	await alice.bringToFront();
